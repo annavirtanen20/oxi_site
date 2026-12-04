@@ -252,3 +252,34 @@ def test_details_handles_end_before_start_without_negative_summary(site, client)
     assert response.status_code == 200
     assert b"after the start" in response.content
     assert "€-".encode() not in response.content
+
+
+def test_booking_honeypot_drops_spam(site, client):
+    hostess = Service.objects.get(slug=HOSTESS)
+    start, end = first_block(hostess)
+    response = client.post(
+        reverse("book_details", args=[hostess.slug]),
+        details_data(start, end, website="http://spam.example"),
+    )
+    assert response.status_code == 302
+    assert not Booking.objects.exists()
+
+
+def test_booking_form_is_rate_limited(site, client):
+    hostess = Service.objects.get(slug=HOSTESS)
+    start, end = first_block(hostess)
+    url = reverse("book_details", args=[hostess.slug])
+    bad_payload = {"start": start.isoformat(), "end": end.isoformat()}
+    for i in range(10):
+        # Spoofing the leftmost X-Forwarded-For value must not bypass the proxy IP.
+        resp = client.post(url, bad_payload, HTTP_X_FORWARDED_FOR=f"198.51.100.{i}, 203.0.113.5")
+        assert resp.status_code == 200
+    resp = client.post(url, bad_payload, HTTP_X_FORWARDED_FOR="198.51.100.99, 203.0.113.5")
+    assert resp.status_code == 429
+
+
+def test_contact_form_is_rate_limited(site, client):
+    payload = {"name": "Ann", "email": "ann@example.com", "message": "Hi", "privacy_consent": "on"}
+    for _ in range(10):
+        assert client.post("/contact/", payload).status_code == 302
+    assert client.post("/contact/", payload).status_code == 429

@@ -217,26 +217,42 @@ class ContactPage(Page):
     content_panels = Page.content_panels + [FieldPanel("intro"), FieldPanel("thank_you_text")]
 
     def serve(self, request, *args, **kwargs):
+        from config.ratelimit import is_rate_limited
+
         form = ContactForm(request.POST or None)
-        if request.method == "POST" and form.is_valid():
-            if not form.cleaned_data["website"]:
-                msg = ContactMessage.objects.create(
-                    name=form.cleaned_data["name"],
-                    email=form.cleaned_data["email"],
-                    message=form.cleaned_data["message"],
+        status_code = 200
+        if request.method == "POST":
+            if is_rate_limited(request, "contact", limit=10, window=600):
+                form.add_error(
+                    None, "Too many messages sent. Please wait a few minutes and try again."
                 )
-                if settings.GUIDE_NOTIFY_EMAIL:
-                    send_mail(
-                        f"New message from {msg.name}",
-                        f"{msg.message}\n\nReply to: {msg.email}",
-                        settings.DEFAULT_FROM_EMAIL,
-                        [settings.GUIDE_NOTIFY_EMAIL],
-                        fail_silently=True,
+                status_code = 429
+            elif form.is_valid():
+                if not form.cleaned_data["website"]:
+                    msg = ContactMessage.objects.create(
+                        name=form.cleaned_data["name"],
+                        email=form.cleaned_data["email"],
+                        message=form.cleaned_data["message"],
                     )
-            return redirect(self.url + "?sent=1")
+                    if settings.GUIDE_NOTIFY_EMAIL:
+                        try:
+                            send_mail(
+                                f"New message from {msg.name}",
+                                f"{msg.message}\n\nReply to: {msg.email}",
+                                settings.DEFAULT_FROM_EMAIL,
+                                [settings.GUIDE_NOTIFY_EMAIL],
+                                fail_silently=False,
+                            )
+                        except Exception:
+                            import logging
+
+                            logging.getLogger(__name__).exception(
+                                "Failed to send contact notification for message #%s", msg.pk
+                            )
+                return redirect(self.url + "?sent=1")
         context = self.get_context(request, *args, **kwargs)
         context.update(form=form, sent=request.GET.get("sent") == "1")
-        return TemplateResponse(request, self.get_template(request), context)
+        return TemplateResponse(request, self.get_template(request), context, status=status_code)
 
 
 class StandardPage(Page):

@@ -30,6 +30,8 @@ class BookingDetailsForm(forms.Form):
         label="Anything else I should know?",
     )
     privacy_consent = forms.BooleanField(label="I accept the privacy policy and booking terms.")
+    # Honeypot: real people never fill this hidden field.
+    website = forms.CharField(required=False, widget=forms.HiddenInput)
 
     # Airport meet & greet
     flight_number = forms.CharField(max_length=12, required=False, label="Flight number")

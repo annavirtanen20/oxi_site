@@ -241,3 +241,24 @@ def test_reschedule_updates_deposit_when_awaiting_payment(make, hostess, now):
     b = reschedule(b, malta(2026, 11, 11, 9), malta(2026, 11, 11, 15), actor="guide", now=now)
     assert b.price_total == Decimal("180.00")
     assert b.deposit_amount == Decimal("54.00")
+
+
+def test_existing_client_profile_is_not_overwritten_by_second_submission(make, client_data, now):
+    first = make(client_data={**client_data, "phone": "+356 1111"})
+    later = now + timedelta(days=1)
+    make(
+        day=12,
+        now=later,
+        client_data={
+            "name": "Impostor",
+            "email": "JANE@example.com",
+            "company": "Fake Corp",
+            "phone": "+1 9999",
+            "privacy_consent": True,
+        },
+    )
+    client = Client.objects.get(pk=first.client_id)
+    assert client.name == "Jane Doe"
+    assert client.company == "Island Events Ltd"
+    assert client.phone == "+356 1111"
+    assert client.privacy_consent_at == now

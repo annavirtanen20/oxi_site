@@ -75,9 +75,15 @@ def _upsert_client(data: dict, now: datetime) -> Client:
     if client is None:
         client = Client(email=email, **fields)
     else:
+        # Fill missing contact details without letting an unverified submission
+        # overwrite an existing client's identity or contact information.
         for k, v in fields.items():
-            setattr(client, k, v)
-    if data.get("privacy_consent"):
+            if k == "kind":
+                if client.kind == Client.Kind.INDIVIDUAL and v == Client.Kind.AGENCY:
+                    client.kind = v
+            elif not getattr(client, k):
+                setattr(client, k, v)
+    if data.get("privacy_consent") and client.privacy_consent_at is None:
         client.privacy_consent_at = now
     client.save()
     return client
@@ -143,17 +149,21 @@ def create_booking(
             BookingEvent.objects.create(
                 booking=booking, from_status="", to_status=status, actor=Actor.CLIENT
             )
+            transaction.on_commit(
+                lambda: booking_status_changed.send(
+                    sender=Booking,
+                    booking=booking,
+                    from_status="",
+                    to_status=status,
+                    actor=Actor.CLIENT,
+                )
+            )
     except IntegrityError as exc:
         # Lost a race: another request took an overlapping slot first.
         if "booking_no_overlap" in str(exc):
             raise SlotUnavailable("This time has just been taken. Please pick another.") from exc
         raise
 
-    transaction.on_commit(
-        lambda: booking_status_changed.send(
-            sender=Booking, booking=booking, from_status="", to_status=status, actor=Actor.CLIENT
-        )
-    )
     return booking
 
 
@@ -190,16 +200,15 @@ def transition(
         BookingEvent.objects.create(
             booking=locked, from_status=from_status, to_status=to_status, actor=actor, note=note
         )
-
-    transaction.on_commit(
-        lambda: booking_status_changed.send(
-            sender=Booking,
-            booking=locked,
-            from_status=from_status,
-            to_status=to_status,
-            actor=actor,
+        transaction.on_commit(
+            lambda: booking_status_changed.send(
+                sender=Booking,
+                booking=locked,
+                from_status=from_status,
+                to_status=to_status,
+                actor=actor,
+            )
         )
-    )
     return locked
 
 
@@ -306,13 +315,13 @@ def reschedule(
             actor=actor,
             note=f"Rescheduled from {timezone.localtime(old_start):%Y-%m-%d %H:%M}",
         )
-    transaction.on_commit(
-        lambda: booking_status_changed.send(
-            sender=Booking,
-            booking=locked,
-            from_status=locked.status,
-            to_status=locked.status,
-            actor=actor,
+        transaction.on_commit(
+            lambda: booking_status_changed.send(
+                sender=Booking,
+                booking=locked,
+                from_status=locked.status,
+                to_status=locked.status,
+                actor=actor,
+            )
         )
-    )
     return locked

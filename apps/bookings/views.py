@@ -173,23 +173,34 @@ def details(request, slug):
 
     form = BookingDetailsForm(request.POST or None, service=service)
     problem = None if request.method == "POST" else availability_problem(service, start, end)
-    if request.method == "POST" and form.is_valid():
-        try:
-            booking = create_booking(
-                service=service,
-                start=start,
-                end=end,
-                client_data=form.client_data(),
-                party_size=form.cleaned_data["party_size"],
-                details=form.details(),
-                comment=form.cleaned_data.get("comment", ""),
+    status_code = 200
+    if request.method == "POST":
+        from config.ratelimit import is_rate_limited
+
+        if is_rate_limited(request, "booking", limit=10, window=600):
+            form.add_error(
+                None, "Too many booking requests. Please wait a few minutes and try again."
             )
-        except SlotUnavailable as exc:
-            problem = str(exc)
-        except BookingError as exc:
-            form.add_error(None, str(exc))
-        else:
-            return redirect("booking_manage", token=booking.manage_token)
+            status_code = 429
+        elif form.is_valid():
+            if form.cleaned_data.get("website"):
+                return redirect("book")
+            try:
+                booking = create_booking(
+                    service=service,
+                    start=start,
+                    end=end,
+                    client_data=form.client_data(),
+                    party_size=form.cleaned_data["party_size"],
+                    details=form.details(),
+                    comment=form.cleaned_data.get("comment", ""),
+                )
+            except SlotUnavailable as exc:
+                problem = str(exc)
+            except BookingError as exc:
+                form.add_error(None, str(exc))
+            else:
+                return redirect("booking_manage", token=booking.manage_token)
 
     valid_range = end > start
     price = service.total_price(1, end - start) if valid_range else None
@@ -206,6 +217,7 @@ def details(request, slug):
             "form": form,
             "problem": problem,
         },
+        status=status_code,
     )
 
 

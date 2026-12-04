@@ -6,6 +6,7 @@ All environment-specific values come from environment variables (see .env.exampl
 from pathlib import Path
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -13,13 +14,18 @@ env = environ.Env(
     DEBUG=(bool, False),
     ALLOWED_HOSTS=(list, ["localhost", "127.0.0.1"]),
     CSRF_TRUSTED_ORIGINS=(list, []),
+    RATE_LIMIT_ENABLED=(bool, True),
 )
 environ.Env.read_env(BASE_DIR / ".env", overwrite=False)
 
-SECRET_KEY = env("SECRET_KEY", default="dev-insecure-change-me")
+_DEFAULT_SECRET_KEY = "dev-insecure-change-me"
+SECRET_KEY = env("SECRET_KEY", default=_DEFAULT_SECRET_KEY)
 DEBUG = env("DEBUG")
+if not DEBUG and SECRET_KEY == _DEFAULT_SECRET_KEY:
+    raise ImproperlyConfigured("SECRET_KEY must be set when DEBUG is False.")
 ALLOWED_HOSTS = env("ALLOWED_HOSTS")
 CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")
+RATE_LIMIT_ENABLED = env("RATE_LIMIT_ENABLED")
 
 INSTALLED_APPS = [
     "django.contrib.admin",
