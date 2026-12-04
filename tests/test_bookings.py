@@ -214,3 +214,30 @@ def test_reschedule_keeps_length_or_takes_new_end(make, now, client_data):
         reschedule(other, malta(2026, 11, 11, 12), actor="guide", now=now)
     with pytest.raises(BookingError, match="no longer"):
         reschedule(b, malta(2026, 11, 13, 9), actor="client", now=START - timedelta(hours=10))
+
+
+def test_transition_preserves_blocked_period_after_service_buffer_change(
+    make, hostess, now, client_data
+):
+    first = make(9, 13)
+    make(13, 17, client_data={**client_data, "email": "bob@example.com"})
+    original_period = first.blocked_period
+
+    # Increasing the service's buffer later must not break confirming an existing booking.
+    hostess.buffer_after = timedelta(hours=1)
+    hostess.save()
+
+    confirmed = transition(first, "confirmed", actor="guide", now=now)
+    assert confirmed.status == Booking.Status.CONFIRMED
+    assert confirmed.blocked_period == original_period
+
+
+def test_reschedule_updates_deposit_when_awaiting_payment(make, hostess, now):
+    hostess.deposit_percent = 30
+    hostess.save()
+    b = make(9, 13)  # 4 h x €30 = €120, deposit €36
+    assert b.deposit_amount == Decimal("36.00")
+
+    b = reschedule(b, malta(2026, 11, 11, 9), malta(2026, 11, 11, 15), actor="guide", now=now)
+    assert b.price_total == Decimal("180.00")
+    assert b.deposit_amount == Decimal("54.00")

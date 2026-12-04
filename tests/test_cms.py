@@ -103,3 +103,21 @@ def test_dashboard_lists_pending_requests(guide, client, booking):
     html = client.get("/cms/").content.decode()
     assert "Needs your answer (1)" in html
     assert reverse("booking:inspect", args=[booking.pk]) in html
+
+
+def test_non_numeric_booking_pk_in_transition_is_404(guide, client, booking):
+    assert client.post("/cms/booking/not-a-number/status/confirmed/").status_code == 404
+
+
+def test_clients_cannot_be_deleted_in_cms(guide, client, booking):
+    client.post(f"/cms/client/delete/{booking.client_id}/")
+    assert Booking.objects.filter(pk=booking.pk).exists()
+    assert booking.client.__class__.objects.filter(pk=booking.client_id).exists()
+
+
+def test_booking_card_formats_detail_labels_with_spaces(guide, client, booking):
+    booking.details = {"flight_number": "KM101", "name_on_sign": "Acme"}
+    booking.save(update_fields=["details"])
+    html = client.get(reverse("booking:inspect", args=[booking.pk])).content.decode()
+    assert "<dt>Flight number</dt>" in html
+    assert "<dt>Name on sign</dt>" in html

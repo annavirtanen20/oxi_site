@@ -20,9 +20,8 @@ from apps.scheduling.slots import (
     availability_problem,
     available_days,
     available_ends,
-    available_starts,
     business_tz,
-    day_timeline,
+    day_availability,
 )
 
 from .forms import BookingDetailsForm
@@ -118,11 +117,12 @@ def _month_grid(service: Service, month: date) -> dict:
 
 
 def _day_context(service: Service, day: date, start: datetime | None = None) -> dict:
+    timeline, starts = day_availability(service, day)
     context = {
         "service": service,
         "day": day,
-        "timeline": day_timeline(service, day),
-        "starts": available_starts(service, day),
+        "timeline": timeline,
+        "starts": starts,
         "start": start,
     }
     if start:
@@ -191,7 +191,8 @@ def details(request, slug):
         else:
             return redirect("booking_manage", token=booking.manage_token)
 
-    price = service.total_price(1, end - start)
+    valid_range = end > start
+    price = service.total_price(1, end - start) if valid_range else None
     return render(
         request,
         "bookings/details.html",
@@ -199,8 +200,8 @@ def details(request, slug):
             "service": service,
             "start": start,
             "end": end,
-            "when": block_label(start, end),
-            "length": format_duration(end - start),
+            "when": block_label(start, end) if valid_range else "",
+            "length": format_duration(end - start) if valid_range else "",
             "price": price if service.price_type != Service.PriceType.PER_PERSON else None,
             "form": form,
             "problem": problem,
@@ -217,7 +218,7 @@ def _booking_for_token(token) -> Booking:
 
 def manage(request, token):
     booking = _booking_for_token(token)
-    return render(
+    response = render(
         request,
         "bookings/manage.html",
         {
@@ -230,6 +231,8 @@ def manage(request, token):
             and timezone.now() - booking.created_at < timedelta(minutes=10),
         },
     )
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @require_POST

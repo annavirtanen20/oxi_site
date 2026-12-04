@@ -44,7 +44,13 @@ class BookingPolicy(models.Model):
         super().save(*args, **kwargs)
 
     def clean(self):
-        for name in ("min_notice", "horizon", "pending_ttl", "payment_ttl"):
+        for name in (
+            "min_notice",
+            "horizon",
+            "pending_ttl",
+            "payment_ttl",
+            "free_cancellation",
+        ):
             if getattr(self, name) < timedelta(0):
                 raise ValidationError({name: "Can't be negative."})
 
@@ -93,6 +99,17 @@ class WorkingHours(models.Model):
         end = "24:00" if self.ends_at_midnight else f"{self.end:%H:%M}"
         return f"{self.get_weekday_display()} {self.start:%H:%M}–{end}"
 
+    def clean(self):
+        if (
+            self.start is not None
+            and self.end is not None
+            and not self.ends_at_midnight
+            and self.start >= self.end
+        ):
+            raise ValidationError(
+                {"end": "End time must be after start time (or 00:00 for midnight)."}
+            )
+
     @property
     def ends_at_midnight(self) -> bool:
         return self.end == time(0)
@@ -129,3 +146,7 @@ class TimeOff(models.Model):
 
     def __str__(self):
         return f"{self.start:%Y-%m-%d %H:%M} – {self.end:%Y-%m-%d %H:%M} {self.reason}".strip()
+
+    def clean(self):
+        if self.start is not None and self.end is not None and self.start >= self.end:
+            raise ValidationError({"end": "End must be after start."})

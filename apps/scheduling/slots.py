@@ -181,14 +181,14 @@ def free_intervals(
         lo, hi = span.start, span.end
     base = _clip(base, lo, hi)
 
-    # A new block [s, e) blocks [s - before, e + after); it must not touch existing
-    # busy time, so the block itself has to avoid busy time widened by those buffers.
+    # A new block [s, e) blocks [s - before, e + after); it overlaps existing busy
+    # [B.s, B.e) iff s < B.e + before and e > B.s - after, so the forbidden zone is
+    # [B.s - after, B.e + before). That zone overlaps `span` iff
+    # B.e > span.start - before and B.s < span.end + after.
     look = Interval(
-        span.start - service.buffer_after - DEFAULT_MAX_BLOCK,
-        span.end + service.buffer_before + DEFAULT_MAX_BLOCK,
+        span.start - service.buffer_before,
+        span.end + service.buffer_after,
     )
-    # [s - before, e + after) overlaps busy [B.s, B.e)  <=>  s < B.e + before and
-    # e > B.s - after, so the forbidden zone for the block is (B.s - after, B.e + before).
     holes = [
         Interval(b.start - service.buffer_after, b.end + service.buffer_before)
         for b in busy_intervals(look, exclude_booking_id)
@@ -206,6 +206,74 @@ def _max_block(service: Service) -> timedelta:
     return service.max_duration or DEFAULT_MAX_BLOCK
 
 
+def _starts_for_day(
+    free: list[Interval], service: Service, day_start: datetime, day_end: datetime
+) -> list[datetime]:
+    step, tz = service.duration_step, business_tz()
+    starts = []
+    for iv in free:
+        if iv.end <= day_start:
+            continue
+        if iv.start >= day_end:
+            break
+        iv_start = max(iv.start, day_start)
+        offset = (iv_start - day_start) % step
+        s = iv_start if not offset else iv_start + (step - offset)
+        while s < day_end and s + service.min_duration <= iv.end:
+            starts.append(s.astimezone(tz))
+            s += step
+    return starts
+
+
+def _timeline_for_day(
+    free: list[Interval], service: Service, day_start: datetime, day_end: datetime
+) -> list[dict]:
+    """Build hourly cells for `day`, marking free only hours reachable by a valid block."""
+    step = service.duration_step
+    max_block = _max_block(service)
+    bookable: list[Interval] = []
+    for iv in free:
+        if iv.end <= day_start:
+            continue
+        if iv.start >= day_end:
+            break
+        iv_start = max(iv.start, day_start)
+        offset = (iv_start - day_start) % step
+        first_s = iv_start if not offset else iv_start + (step - offset)
+        if first_s >= day_end or first_s + service.min_duration > iv.end:
+            continue
+        latest_allowed = min(day_end - timedelta(microseconds=1), iv.end - service.min_duration)
+        steps_after = (latest_allowed - first_s) // step
+        last_s = first_s + steps_after * step
+        cover_end = min(iv.end, last_s + max_block, day_end)
+        if first_s < cover_end:
+            bookable.append(Interval(first_s, cover_end))
+
+    tz = business_tz()
+    hours = []
+    h = day_start
+    while h < day_end:
+        cell = Interval(h, h + timedelta(hours=1))
+        hours.append({"start": h.astimezone(tz), "free": any(iv.contains(cell) for iv in bookable)})
+        h += timedelta(hours=1)
+    return hours
+
+
+def day_availability(
+    service: Service, day: date, *, now: datetime | None = None
+) -> tuple[list[dict], list[datetime]]:
+    """Both the 24-hour strip and valid start times for `day` from a single DB fetch."""
+    day_start = local_midnight(day)
+    day_end = local_midnight(day + timedelta(days=1))
+    if not service.is_active:
+        return _timeline_for_day([], service, day_start, day_end), []
+    free = free_intervals(service, Interval(day_start, day_end + _max_block(service)), now=now)
+    return (
+        _timeline_for_day(free, service, day_start, day_end),
+        _starts_for_day(free, service, day_start, day_end),
+    )
+
+
 def available_starts(service: Service, day: date, *, now: datetime | None = None) -> list[datetime]:
     """Start times on `day` (Malta time) where at least a minimum block fits."""
     if not service.is_active:
@@ -213,18 +281,7 @@ def available_starts(service: Service, day: date, *, now: datetime | None = None
     day_start = local_midnight(day)
     day_end = local_midnight(day + timedelta(days=1))
     free = free_intervals(service, Interval(day_start, day_end + _max_block(service)), now=now)
-    step, tz = service.duration_step, business_tz()
-
-    starts = []
-    for iv in free:
-        # first point of the day's grid at or after the free stretch begins
-        offset = (iv.start - day_start) % step
-        s = iv.start if not offset else iv.start + (step - offset)
-        while s < day_end and s + service.min_duration <= iv.end:
-            if s >= day_start:
-                starts.append(s.astimezone(tz))
-            s += step
-    return starts
+    return _starts_for_day(free, service, day_start, day_end)
 
 
 def available_ends(
@@ -283,7 +340,7 @@ def availability_problem(
         return "Please start on the hour grid shown."
     if start < now + policy.min_notice:
         return "This time is too soon to book."
-    if start > now + policy.horizon:
+    if end > now + policy.horizon:
         return "This date is too far in the future."
     next_midnight = local_midnight(start.astimezone(tz).date() + timedelta(days=1))
     if not policy.allow_overnight and end > next_midnight:
@@ -314,27 +371,27 @@ def is_available(service: Service, start: datetime, end: datetime, **kwargs) -> 
 def day_timeline(service: Service, day: date, *, now: datetime | None = None) -> list[dict]:
     """One entry per hour of `day` for the visual strip in the wizard:
     {'start': local datetime, 'free': bool}. Why an hour is unavailable is not shown."""
-    day_start = local_midnight(day)
-    day_end = local_midnight(day + timedelta(days=1))
-    free = free_intervals(service, Interval(day_start, day_end), now=now)
-    tz = business_tz()
-    hours = []
-    h = day_start
-    while h < day_end:
-        cell = Interval(h, h + timedelta(hours=1))
-        hours.append({"start": h.astimezone(tz), "free": any(iv.contains(cell) for iv in free)})
-        h += timedelta(hours=1)
-    return hours
+    timeline, _ = day_availability(service, day, now=now)
+    return timeline
 
 
 def available_days(
     service: Service, first: date, last: date, *, now: datetime | None = None
 ) -> list[date]:
     """Days in [first, last] with at least one possible start (for the month view)."""
+    if not service.is_active or first > last:
+        return []
+    full_span = Interval(
+        local_midnight(first),
+        local_midnight(last + timedelta(days=1)) + _max_block(service),
+    )
+    free = free_intervals(service, full_span, now=now)
     days = []
     day = first
     while day <= last:
-        if available_starts(service, day, now=now):
+        day_start = local_midnight(day)
+        day_end = local_midnight(day + timedelta(days=1))
+        if _starts_for_day(free, service, day_start, day_end):
             days.append(day)
         day += timedelta(days=1)
     return days

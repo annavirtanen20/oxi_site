@@ -82,6 +82,10 @@ class BookingInspectView(InspectView):
             booking=booking,
             actions=guide_actions(booking),
             events=booking.events.all(),
+            detail_rows=[
+                (key.replace("_", " ").capitalize(), value)
+                for key, value in booking.details.items()
+            ],
             transition_url_name=self.transition_url_name,
             client_url=reverse("client:inspect", args=[booking.client_id]),
         )
@@ -116,7 +120,7 @@ class BookingViewSet(ModelViewSet):
 
     def get_urlpatterns(self):
         return super().get_urlpatterns() + [
-            path("<str:pk>/status/<str:to_status>/", self.transition_view, name="transition"),
+            path("<int:pk>/status/<str:to_status>/", self.transition_view, name="transition"),
         ]
 
     @property
@@ -190,7 +194,9 @@ class ClientViewSet(ModelViewSet):
 
     @property
     def permission_policy(self):
-        return RestrictedPermissionPolicy(self.model, disabled={"add"})
+        # Clients with bookings are protected by FK (on_delete=PROTECT); GDPR erasure
+        # should anonymise rather than hard-delete.
+        return RestrictedPermissionPolicy(self.model, disabled={"add", "delete"})
 
 
 # --- Schedule -----------------------------------------------------------------

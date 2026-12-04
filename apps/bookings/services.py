@@ -184,7 +184,9 @@ def transition(
             locked.confirmed_at = now
         if to_status in CLOSED_STATUSES:
             locked.closed_at = now
-        locked.save()
+        locked.save(
+            update_fields=["status", "expires_at", "confirmed_at", "closed_at", "updated_at"]
+        )
         BookingEvent.objects.create(
             booking=locked, from_status=from_status, to_status=to_status, actor=actor, note=note
         )
@@ -255,12 +257,14 @@ def reschedule(
     """Move an active booking to a new time, keeping its status.
     Without `new_end` the booking keeps its length."""
     now = now or timezone.now()
-    if actor == Actor.CLIENT and not is_free_cancellation(booking, now=now):
-        raise BookingError("This booking can no longer be rescheduled online. Please contact us.")
     with transaction.atomic():
         locked = Booking.objects.select_for_update().select_related("service").get(pk=booking.pk)
         if not locked.is_active:
             raise BookingError("Only active bookings can be rescheduled.")
+        if actor == Actor.CLIENT and not is_free_cancellation(locked, now=now):
+            raise BookingError(
+                "This booking can no longer be rescheduled online. Please contact us."
+            )
         new_end = new_end or new_start + (locked.end - locked.start)
         problem = availability_problem(
             locked.service, new_start, new_end, now=now, exclude_booking_id=locked.pk
@@ -270,11 +274,27 @@ def reschedule(
         old_start = locked.start
         if locked.end - locked.start != new_end - new_start:
             locked.price_total = locked.service.total_price(locked.party_size, new_end - new_start)
+            if locked.status == S.AWAITING_PAYMENT:
+                if locked.service.takes_deposit and locked.price_total is not None:
+                    locked.deposit_amount = (
+                        locked.price_total * Decimal(locked.service.deposit_percent) / 100
+                    ).quantize(Decimal("0.01"))
+                else:
+                    locked.deposit_amount = None
         locked.start = new_start
         locked.end = new_end
         try:
             with transaction.atomic():
-                locked.save()
+                locked.save(
+                    update_fields=[
+                        "start",
+                        "end",
+                        "blocked_period",
+                        "price_total",
+                        "deposit_amount",
+                        "updated_at",
+                    ]
+                )
         except IntegrityError as exc:
             if "booking_no_overlap" in str(exc):
                 raise SlotUnavailable("This time has just been taken.") from exc

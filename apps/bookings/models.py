@@ -116,7 +116,14 @@ class Booking(models.Model):
     def save(self, *args, **kwargs):
         if not self.manage_token:
             self.manage_token = secrets.token_urlsafe(32)
-        self.blocked_period = self.compute_blocked_period()
+        update_fields = kwargs.get("update_fields")
+        if self._state.adding or self.blocked_period is None:
+            self.blocked_period = self.compute_blocked_period()
+        elif update_fields is not None and (
+            {"start", "end", "service", "service_id"} & set(update_fields)
+        ):
+            self.blocked_period = self.compute_blocked_period()
+            kwargs["update_fields"] = list(set(update_fields) | {"blocked_period"})
         super().save(*args, **kwargs)
 
     def compute_blocked_period(self) -> DateTimeTZRange:

@@ -231,3 +231,24 @@ def test_client_can_cancel_from_booking_page(site, client):
 
 def test_unknown_booking_token_is_404(site, client):
     assert client.get(reverse("booking_manage", args=["nope"])).status_code == 404
+
+
+def test_manage_page_sets_no_store_cache_control(site, client):
+    hostess = Service.objects.get(slug=HOSTESS)
+    start, end = first_block(hostess)
+    client.post(reverse("book_details", args=[hostess.slug]), details_data(start, end))
+    booking = Booking.objects.get()
+    response = client.get(reverse("booking_manage", args=[booking.manage_token]))
+    assert response["Cache-Control"] == "private, no-store"
+
+
+def test_details_handles_end_before_start_without_negative_summary(site, client):
+    hostess = Service.objects.get(slug=HOSTESS)
+    start, end = first_block(hostess)
+    response = client.get(
+        reverse("book_details", args=[hostess.slug]),
+        {"start": end.isoformat(), "end": start.isoformat()},
+    )
+    assert response.status_code == 200
+    assert b"after the start" in response.content
+    assert "€-".encode() not in response.content
