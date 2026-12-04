@@ -75,9 +75,15 @@ def _upsert_client(data: dict, now: datetime) -> Client:
     if client is None:
         client = Client(email=email, **fields)
     else:
+        # Fill missing contact details without letting an unverified submission
+        # overwrite an existing client's identity or contact information.
         for k, v in fields.items():
-            setattr(client, k, v)
-    if data.get("privacy_consent"):
+            if k == "kind":
+                if client.kind == Client.Kind.INDIVIDUAL and v == Client.Kind.AGENCY:
+                    client.kind = v
+            elif not getattr(client, k):
+                setattr(client, k, v)
+    if data.get("privacy_consent") and client.privacy_consent_at is None:
         client.privacy_consent_at = now
     client.save()
     return client
@@ -143,17 +149,21 @@ def create_booking(
             BookingEvent.objects.create(
                 booking=booking, from_status="", to_status=status, actor=Actor.CLIENT
             )
+            transaction.on_commit(
+                lambda: booking_status_changed.send(
+                    sender=Booking,
+                    booking=booking,
+                    from_status="",
+                    to_status=status,
+                    actor=Actor.CLIENT,
+                )
+            )
     except IntegrityError as exc:
         # Lost a race: another request took an overlapping slot first.
         if "booking_no_overlap" in str(exc):
             raise SlotUnavailable("This time has just been taken. Please pick another.") from exc
         raise
 
-    transaction.on_commit(
-        lambda: booking_status_changed.send(
-            sender=Booking, booking=booking, from_status="", to_status=status, actor=Actor.CLIENT
-        )
-    )
     return booking
 
 
@@ -184,20 +194,21 @@ def transition(
             locked.confirmed_at = now
         if to_status in CLOSED_STATUSES:
             locked.closed_at = now
-        locked.save()
+        locked.save(
+            update_fields=["status", "expires_at", "confirmed_at", "closed_at", "updated_at"]
+        )
         BookingEvent.objects.create(
             booking=locked, from_status=from_status, to_status=to_status, actor=actor, note=note
         )
-
-    transaction.on_commit(
-        lambda: booking_status_changed.send(
-            sender=Booking,
-            booking=locked,
-            from_status=from_status,
-            to_status=to_status,
-            actor=actor,
+        transaction.on_commit(
+            lambda: booking_status_changed.send(
+                sender=Booking,
+                booking=locked,
+                from_status=from_status,
+                to_status=to_status,
+                actor=actor,
+            )
         )
-    )
     return locked
 
 
@@ -255,12 +266,14 @@ def reschedule(
     """Move an active booking to a new time, keeping its status.
     Without `new_end` the booking keeps its length."""
     now = now or timezone.now()
-    if actor == Actor.CLIENT and not is_free_cancellation(booking, now=now):
-        raise BookingError("This booking can no longer be rescheduled online. Please contact us.")
     with transaction.atomic():
         locked = Booking.objects.select_for_update().select_related("service").get(pk=booking.pk)
         if not locked.is_active:
             raise BookingError("Only active bookings can be rescheduled.")
+        if actor == Actor.CLIENT and not is_free_cancellation(locked, now=now):
+            raise BookingError(
+                "This booking can no longer be rescheduled online. Please contact us."
+            )
         new_end = new_end or new_start + (locked.end - locked.start)
         problem = availability_problem(
             locked.service, new_start, new_end, now=now, exclude_booking_id=locked.pk
@@ -270,11 +283,27 @@ def reschedule(
         old_start = locked.start
         if locked.end - locked.start != new_end - new_start:
             locked.price_total = locked.service.total_price(locked.party_size, new_end - new_start)
+            if locked.status == S.AWAITING_PAYMENT:
+                if locked.service.takes_deposit and locked.price_total is not None:
+                    locked.deposit_amount = (
+                        locked.price_total * Decimal(locked.service.deposit_percent) / 100
+                    ).quantize(Decimal("0.01"))
+                else:
+                    locked.deposit_amount = None
         locked.start = new_start
         locked.end = new_end
         try:
             with transaction.atomic():
-                locked.save()
+                locked.save(
+                    update_fields=[
+                        "start",
+                        "end",
+                        "blocked_period",
+                        "price_total",
+                        "deposit_amount",
+                        "updated_at",
+                    ]
+                )
         except IntegrityError as exc:
             if "booking_no_overlap" in str(exc):
                 raise SlotUnavailable("This time has just been taken.") from exc
@@ -286,13 +315,13 @@ def reschedule(
             actor=actor,
             note=f"Rescheduled from {timezone.localtime(old_start):%Y-%m-%d %H:%M}",
         )
-    transaction.on_commit(
-        lambda: booking_status_changed.send(
-            sender=Booking,
-            booking=locked,
-            from_status=locked.status,
-            to_status=locked.status,
-            actor=actor,
+        transaction.on_commit(
+            lambda: booking_status_changed.send(
+                sender=Booking,
+                booking=locked,
+                from_status=locked.status,
+                to_status=locked.status,
+                actor=actor,
+            )
         )
-    )
     return locked

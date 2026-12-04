@@ -6,6 +6,7 @@ All environment-specific values come from environment variables (see .env.exampl
 from pathlib import Path
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -13,13 +14,18 @@ env = environ.Env(
     DEBUG=(bool, False),
     ALLOWED_HOSTS=(list, ["localhost", "127.0.0.1"]),
     CSRF_TRUSTED_ORIGINS=(list, []),
+    RATE_LIMIT_ENABLED=(bool, True),
 )
 environ.Env.read_env(BASE_DIR / ".env", overwrite=False)
 
-SECRET_KEY = env("SECRET_KEY", default="dev-insecure-change-me")
+_DEFAULT_SECRET_KEY = "dev-insecure-change-me"
+SECRET_KEY = env("SECRET_KEY", default=_DEFAULT_SECRET_KEY)
 DEBUG = env("DEBUG")
+if not DEBUG and SECRET_KEY == _DEFAULT_SECRET_KEY:
+    raise ImproperlyConfigured("SECRET_KEY must be set when DEBUG is False.")
 ALLOWED_HOSTS = env("ALLOWED_HOSTS")
 CSRF_TRUSTED_ORIGINS = env("CSRF_TRUSTED_ORIGINS")
+RATE_LIMIT_ENABLED = env("RATE_LIMIT_ENABLED")
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -88,7 +94,8 @@ ASGI_APPLICATION = "config.asgi.application"
 DATABASES = {
     "default": env.db("DATABASE_URL", default="postgres://postgres@localhost:5432/oxi"),
 }
-DATABASES["default"]["ATOMIC_REQUESTS"] = True
+DATABASES["default"]["CONN_MAX_AGE"] = env.int("DB_CONN_MAX_AGE", default=60)
+DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -140,6 +147,7 @@ WAGTAILDOCS_EXTENSIONS = ["pdf"]
 # Email: console in development; in production an SMTP URL, e.g.
 # EMAIL_URL=smtp+tls://user:password@smtp.example.com:587
 vars().update(env.email_url("EMAIL_URL", default="consolemail://"))
+EMAIL_TIMEOUT = env.int("EMAIL_TIMEOUT", default=10)
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="bookings@localhost")
 GUIDE_NOTIFY_EMAIL = env("GUIDE_NOTIFY_EMAIL", default="")
 

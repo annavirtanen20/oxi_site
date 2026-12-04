@@ -70,6 +70,11 @@ class BookingAdmin(admin.ModelAdmin):
         "updated_at",
     )
 
+    def save_model(self, request, obj, form, change):
+        if change and {"start", "end", "service"} & set(form.changed_data):
+            obj.blocked_period = obj.compute_blocked_period()
+        super().save_model(request, obj, form, change)
+
 
 @admin.register(Client)
 class ClientAdmin(admin.ModelAdmin):

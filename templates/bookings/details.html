@@ -18,6 +18,7 @@
           {% csrf_token %}
           <input type="hidden" name="start" value="{{ start.isoformat }}">
           <input type="hidden" name="end" value="{{ end.isoformat }}">
+          {{ form.website }}
           {% include "includes/form_errors.html" %}
 
           <fieldset class="fieldset">

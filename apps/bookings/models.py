@@ -98,6 +98,10 @@ class Booking(models.Model):
 
     class Meta:
         ordering = ["-start"]
+        indexes = [
+            models.Index(fields=["status", "start"], name="booking_status_start_idx"),
+            models.Index(fields=["status", "expires_at"], name="booking_status_expires_idx"),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(start__lt=models.F("end")), name="booking_start_before_end"
@@ -116,7 +120,14 @@ class Booking(models.Model):
     def save(self, *args, **kwargs):
         if not self.manage_token:
             self.manage_token = secrets.token_urlsafe(32)
-        self.blocked_period = self.compute_blocked_period()
+        update_fields = kwargs.get("update_fields")
+        if self._state.adding or self.blocked_period is None:
+            self.blocked_period = self.compute_blocked_period()
+        elif update_fields is not None and (
+            {"start", "end", "service", "service_id"} & set(update_fields)
+        ):
+            self.blocked_period = self.compute_blocked_period()
+            kwargs["update_fields"] = list(set(update_fields) | {"blocked_period"})
         super().save(*args, **kwargs)
 
     def compute_blocked_period(self) -> DateTimeTZRange:

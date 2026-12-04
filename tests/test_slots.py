@@ -268,3 +268,57 @@ def test_free_days_split_overnight_windows_at_midnight(hostess, policy, now):
     assert [d["day"].isoformat() for d in days] == ["2026-11-13", "2026-11-20", "2026-11-27"]
     assert _ranges(days[0]) == ["18:00-00:00"]
     assert days[0]["hours"] == 6
+
+
+def test_available_days_uses_fixed_number_of_queries(
+    hostess, weekdays_9_to_17, policy, now, django_assert_max_num_queries
+):
+    first = malta(2026, 11, 1).date()
+    last = malta(2026, 12, 5).date()  # full 5-week calendar grid
+    with django_assert_max_num_queries(4):
+        days = available_days(hostess, first, last, now=now)
+    assert len(days) > 15
+
+
+def test_horizon_rejects_block_ending_past_horizon(hostess, round_the_clock, policy, now):
+    policy.horizon = timedelta(days=5)  # cutoff: Sat 2026-11-14 08:00
+    policy.save()
+    problem = availability_problem(
+        hostess, malta(2026, 11, 14, 6), malta(2026, 11, 14, 10), now=now
+    )
+    assert problem and "too far" in problem
+
+
+def test_timeline_hides_unbookable_gaps(hostess, weekdays_9_to_17, policy, now, client_data):
+    # 11:00–15:00 taken inside 09:00–17:00 leaves two 2 h gaps: neither fits a 4 h block.
+    book(hostess, malta(2026, 11, 11, 11), malta(2026, 11, 11, 15), client_data, now)
+    timeline = day_timeline(hostess, WED, now=now)
+    assert [h for h in timeline if h["free"]] == []
+
+
+def test_look_window_handles_large_asymmetric_buffer_before(
+    hostess, round_the_clock, policy, now, client_data
+):
+    # Existing booking ends at 05:00 on Wed; new service needs 15 h buffer_before (> 12 h default).
+    book(hostess, malta(2026, 11, 11, 1), malta(2026, 11, 11, 5), client_data, now)
+    hostess.buffer_before = timedelta(hours=15)
+    hostess.save()
+    starts = hhmm(available_starts(hostess, WED, now=now))
+    assert "19:00" not in starts
+    assert "20:00" in starts
+
+
+def test_scheduling_models_clean_rejects_invalid_ranges(policy):
+    from django.core.exceptions import ValidationError
+
+    with pytest.raises(ValidationError):
+        WorkingHours(weekday=0, start=time(18), end=time(9)).full_clean()
+    # 00:00 end means midnight and is valid.
+    WorkingHours(weekday=0, start=time(18), end=time(0)).full_clean()
+
+    with pytest.raises(ValidationError):
+        TimeOff(start=malta(2026, 11, 12, 12), end=malta(2026, 11, 12, 10)).full_clean()
+
+    policy.free_cancellation = timedelta(hours=-1)
+    with pytest.raises(ValidationError):
+        policy.full_clean()

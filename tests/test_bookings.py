@@ -214,3 +214,60 @@ def test_reschedule_keeps_length_or_takes_new_end(make, now, client_data):
         reschedule(other, malta(2026, 11, 11, 12), actor="guide", now=now)
     with pytest.raises(BookingError, match="no longer"):
         reschedule(b, malta(2026, 11, 13, 9), actor="client", now=START - timedelta(hours=10))
+
+
+def test_transition_preserves_blocked_period_after_service_buffer_change(
+    make, hostess, now, client_data
+):
+    first = make(9, 13)
+    make(13, 17, client_data={**client_data, "email": "bob@example.com"})
+    original_period = first.blocked_period
+
+    # Increasing the service's buffer later must not break confirming an existing booking.
+    hostess.buffer_after = timedelta(hours=1)
+    hostess.save()
+
+    confirmed = transition(first, "confirmed", actor="guide", now=now)
+    assert confirmed.status == Booking.Status.CONFIRMED
+    assert confirmed.blocked_period == original_period
+
+
+def test_reschedule_updates_deposit_when_awaiting_payment(make, hostess, now):
+    hostess.deposit_percent = 30
+    hostess.save()
+    b = make(9, 13)  # 4 h x €30 = €120, deposit €36
+    assert b.deposit_amount == Decimal("36.00")
+
+    b = reschedule(b, malta(2026, 11, 11, 9), malta(2026, 11, 11, 15), actor="guide", now=now)
+    assert b.price_total == Decimal("180.00")
+    assert b.deposit_amount == Decimal("54.00")
+
+
+def test_existing_client_profile_is_not_overwritten_by_second_submission(make, client_data, now):
+    first = make(client_data={**client_data, "phone": "+356 1111"})
+    later = now + timedelta(days=1)
+    make(
+        day=12,
+        now=later,
+        client_data={
+            "name": "Impostor",
+            "email": "JANE@example.com",
+            "company": "Fake Corp",
+            "phone": "+1 9999",
+            "privacy_consent": True,
+        },
+    )
+    client = Client.objects.get(pk=first.client_id)
+    assert client.name == "Jane Doe"
+    assert client.company == "Island Events Ltd"
+    assert client.phone == "+356 1111"
+    assert client.privacy_consent_at == now
+
+
+def test_run_scheduler_once_updates_heartbeat(tmp_path, monkeypatch, db):
+    from django.core.management import call_command
+
+    heartbeat = tmp_path / "scheduler.alive"
+    monkeypatch.setattr("apps.bookings.management.commands.run_scheduler.HEARTBEAT_FILE", heartbeat)
+    call_command("run_scheduler", "--once")
+    assert heartbeat.exists()

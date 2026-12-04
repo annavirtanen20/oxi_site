@@ -18,6 +18,13 @@ def hhmm(values):
     return [v.strftime("%H:%M") for v in values]
 
 
+@pytest.fixture(autouse=True)
+def _clear_cache():
+    from django.core.cache import cache
+
+    cache.clear()
+
+
 @pytest.fixture
 def now():
     # Monday 2026-11-09 08:00 Malta time.

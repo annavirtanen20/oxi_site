@@ -20,9 +20,8 @@ from apps.scheduling.slots import (
     availability_problem,
     available_days,
     available_ends,
-    available_starts,
     business_tz,
-    day_timeline,
+    day_availability,
 )
 
 from .forms import BookingDetailsForm
@@ -118,11 +117,12 @@ def _month_grid(service: Service, month: date) -> dict:
 
 
 def _day_context(service: Service, day: date, start: datetime | None = None) -> dict:
+    timeline, starts = day_availability(service, day)
     context = {
         "service": service,
         "day": day,
-        "timeline": day_timeline(service, day),
-        "starts": available_starts(service, day),
+        "timeline": timeline,
+        "starts": starts,
         "start": start,
     }
     if start:
@@ -173,25 +173,37 @@ def details(request, slug):
 
     form = BookingDetailsForm(request.POST or None, service=service)
     problem = None if request.method == "POST" else availability_problem(service, start, end)
-    if request.method == "POST" and form.is_valid():
-        try:
-            booking = create_booking(
-                service=service,
-                start=start,
-                end=end,
-                client_data=form.client_data(),
-                party_size=form.cleaned_data["party_size"],
-                details=form.details(),
-                comment=form.cleaned_data.get("comment", ""),
-            )
-        except SlotUnavailable as exc:
-            problem = str(exc)
-        except BookingError as exc:
-            form.add_error(None, str(exc))
-        else:
-            return redirect("booking_manage", token=booking.manage_token)
+    status_code = 200
+    if request.method == "POST":
+        from config.ratelimit import is_rate_limited
 
-    price = service.total_price(1, end - start)
+        if is_rate_limited(request, "booking", limit=10, window=600):
+            form.add_error(
+                None, "Too many booking requests. Please wait a few minutes and try again."
+            )
+            status_code = 429
+        elif form.is_valid():
+            if form.cleaned_data.get("website"):
+                return redirect("book")
+            try:
+                booking = create_booking(
+                    service=service,
+                    start=start,
+                    end=end,
+                    client_data=form.client_data(),
+                    party_size=form.cleaned_data["party_size"],
+                    details=form.details(),
+                    comment=form.cleaned_data.get("comment", ""),
+                )
+            except SlotUnavailable as exc:
+                problem = str(exc)
+            except BookingError as exc:
+                form.add_error(None, str(exc))
+            else:
+                return redirect("booking_manage", token=booking.manage_token)
+
+    valid_range = end > start
+    price = service.total_price(1, end - start) if valid_range else None
     return render(
         request,
         "bookings/details.html",
@@ -199,12 +211,13 @@ def details(request, slug):
             "service": service,
             "start": start,
             "end": end,
-            "when": block_label(start, end),
-            "length": format_duration(end - start),
+            "when": block_label(start, end) if valid_range else "",
+            "length": format_duration(end - start) if valid_range else "",
             "price": price if service.price_type != Service.PriceType.PER_PERSON else None,
             "form": form,
             "problem": problem,
         },
+        status=status_code,
     )
 
 
@@ -217,7 +230,7 @@ def _booking_for_token(token) -> Booking:
 
 def manage(request, token):
     booking = _booking_for_token(token)
-    return render(
+    response = render(
         request,
         "bookings/manage.html",
         {
@@ -230,6 +243,8 @@ def manage(request, token):
             and timezone.now() - booking.created_at < timedelta(minutes=10),
         },
     )
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @require_POST

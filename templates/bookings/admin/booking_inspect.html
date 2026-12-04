@@ -33,8 +33,8 @@
       {% if booking.client.messenger %} (prefers {{ booking.client.get_messenger_display }}){% endif %}
     </dd>
     <dt>People</dt><dd>{{ booking.party_size }}</dd>
-    {% for key, value in booking.details.items %}
-      <dt>{{ key|capfirst|cut:"_" }}</dt><dd>{{ value }}</dd>
+    {% for label, value in detail_rows %}
+      <dt>{{ label }}</dt><dd>{{ value }}</dd>
     {% endfor %}
     {% if booking.comment %}<dt>Client's note</dt><dd style="white-space: pre-line">{{ booking.comment }}</dd>{% endif %}
     <dt>Price</dt><dd>{% if booking.price_total %}€{{ booking.price_total }}{% else %}To agree with the client{% endif %}{% if booking.deposit_amount %}, deposit €{{ booking.deposit_amount }}{% endif %}</dd>
