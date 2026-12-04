@@ -98,6 +98,10 @@ class Booking(models.Model):
 
     class Meta:
         ordering = ["-start"]
+        indexes = [
+            models.Index(fields=["status", "start"], name="booking_status_start_idx"),
+            models.Index(fields=["status", "expires_at"], name="booking_status_expires_idx"),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(start__lt=models.F("end")), name="booking_start_before_end"

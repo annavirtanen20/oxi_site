@@ -262,3 +262,12 @@ def test_existing_client_profile_is_not_overwritten_by_second_submission(make, c
     assert client.company == "Island Events Ltd"
     assert client.phone == "+356 1111"
     assert client.privacy_consent_at == now
+
+
+def test_run_scheduler_once_updates_heartbeat(tmp_path, monkeypatch, db):
+    from django.core.management import call_command
+
+    heartbeat = tmp_path / "scheduler.alive"
+    monkeypatch.setattr("apps.bookings.management.commands.run_scheduler.HEARTBEAT_FILE", heartbeat)
+    call_command("run_scheduler", "--once")
+    assert heartbeat.exists()

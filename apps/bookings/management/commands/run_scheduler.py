@@ -10,6 +10,7 @@ When notifications and calendar sync need retries and queues, swap this for Cele
 import logging
 import signal
 import time
+from pathlib import Path
 
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections
@@ -17,6 +18,7 @@ from django.db import close_old_connections
 from apps.bookings.services import complete_past, expire_stale
 
 log = logging.getLogger("scheduler")
+HEARTBEAT_FILE = Path("/tmp/scheduler.alive")
 
 # (job, interval in seconds)
 JOBS = [
@@ -44,6 +46,7 @@ class Command(BaseCommand):
                 if once or now - last_run[job] >= interval:
                     self._run(job)
                     last_run[job] = now
+            HEARTBEAT_FILE.touch()
             if once:
                 break
             time.sleep(5)

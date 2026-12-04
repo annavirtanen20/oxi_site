@@ -57,7 +57,14 @@ IMAGE_TAG="$NEW_TAG" "${COMPOSE[@]}" pull --quiet web worker
 
 if [[ -n "$("${COMPOSE[@]}" ps -q db)" ]]; then
   log "backing up the database before migrations"
-  "$DEPLOY_DIR/backup.sh" || log "WARNING: backup failed, continuing"
+  if ! "$DEPLOY_DIR/backup.sh"; then
+    if [[ "${ALLOW_NO_BACKUP:-0}" == "1" ]]; then
+      log "WARNING: backup failed, continuing because ALLOW_NO_BACKUP=1"
+    else
+      log "ERROR: pre-deploy backup failed; aborting before migrations (set ALLOW_NO_BACKUP=1 to override)"
+      exit 1
+    fi
+  fi
 fi
 
 start "$NEW_TAG"

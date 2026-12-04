@@ -132,6 +132,9 @@ class TimeOff(models.Model):
     class Meta:
         ordering = ["start"]
         verbose_name_plural = "time off"
+        indexes = [
+            models.Index(fields=["start", "end"], name="time_off_start_end_idx"),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(start__lt=models.F("end")),

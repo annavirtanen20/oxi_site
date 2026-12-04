@@ -283,3 +283,22 @@ def test_contact_form_is_rate_limited(site, client):
     for _ in range(10):
         assert client.post("/contact/", payload).status_code == 302
     assert client.post("/contact/", payload).status_code == 429
+
+
+def test_contact_form_logs_mail_failure_and_still_saves(
+    site, client, settings, monkeypatch, caplog
+):
+    settings.GUIDE_NOTIFY_EMAIL = "guide@example.com"
+
+    def broken_mail(*args, **kwargs):
+        raise OSError("SMTP down")
+
+    monkeypatch.setattr("apps.pages.models.send_mail", broken_mail)
+    with caplog.at_level("ERROR"):
+        response = client.post(
+            "/contact/",
+            {"name": "Ann", "email": "ann@example.com", "message": "Hi", "privacy_consent": "on"},
+        )
+    assert response.status_code == 302
+    assert ContactMessage.objects.filter(email="ann@example.com").exists()
+    assert "Failed to send contact notification" in caplog.text

@@ -17,8 +17,23 @@ mkdir -p "$BACKUP_DIR"
 mv "$BACKUP_DIR/db_$STAMP.dump.part" "$BACKUP_DIR/db_$STAMP.dump"
 
 # Uploaded photos (Wagtail originals; renditions are regenerated on demand).
-"${COMPOSE[@]}" exec -T web tar -C /app/media -czf - original_images documents 2>/dev/null \
-  > "$BACKUP_DIR/media_$STAMP.tar.gz" || true
+if [[ -n "$("${COMPOSE[@]}" ps -q web)" ]]; then
+  if "${COMPOSE[@]}" exec -T web sh -c '
+    dirs=""
+    for d in original_images documents; do [ -d "/app/media/$d" ] && dirs="$dirs $d"; done
+    if [ -n "$dirs" ]; then tar -C /app/media -czf - $dirs; fi
+  ' > "$BACKUP_DIR/media_$STAMP.tar.gz.part"; then
+    if [[ -s "$BACKUP_DIR/media_$STAMP.tar.gz.part" ]]; then
+      mv "$BACKUP_DIR/media_$STAMP.tar.gz.part" "$BACKUP_DIR/media_$STAMP.tar.gz"
+    else
+      rm -f "$BACKUP_DIR/media_$STAMP.tar.gz.part"
+    fi
+  else
+    rm -f "$BACKUP_DIR/media_$STAMP.tar.gz.part"
+    echo "$(date -Is) ERROR: media backup failed" >&2
+    exit 1
+  fi
+fi
 
 find "$BACKUP_DIR" -name 'db_*.dump' -mtime +"$KEEP_DAYS" -delete
 find "$BACKUP_DIR" -name 'media_*.tar.gz' -mtime +"$KEEP_DAYS" -delete

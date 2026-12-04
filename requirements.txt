@@ -1,6 +1,7 @@
-Django>=5.1,<5.2
-wagtail>=7.0,<7.1
-django-tasks>=0.7,<0.8
-psycopg[binary]>=3.2,<4
-django-environ>=0.11
-gunicorn>=23
+Django==5.1.15
+wagtail==7.0.10
+# Required by Wagtail 7.0; pinned explicitly to avoid incompatible upgrades.
+django-tasks==0.7.0
+psycopg[binary]==3.3.9
+django-environ==0.14.0
+gunicorn==27.0.1
